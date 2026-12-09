@@ -1,0 +1,179 @@
+GAME PUBLISHER - CI/CD DEPLOYMENT GUIDE
+======================================
+Use only your own repositories: bubster79/game-publisher and the private
+bubster79/game-content. Do not publish proprietary client content without
+permission. This version replaces the earlier Bicep-triggered workflow.
+
+1. Files and responsibilities
+bootstrap.bicep               One-time Azure identity setup.
+main.bicep                    Main infrastructure template, run by GitHub.
+modules/infrastructure.bicep  App Service, SQL, Storage, network and roles.
+modules/setup.bicep           Runs the SQL initialization script in Azure.
+modules/monitoring.bicep      Log Analytics, Application Insights, email action group.
+modules/alerts.bicep          CPU, HTTP errors and SQL DTU alerts.
+modules/autoscale.bicep       Standard-only CPU-based scaling rules.
+modules/budget.bicep          Optional monthly spending warnings.
+scripts/setup.sh              Initializes SQL and removes temporary firewall.
+schema.sql, grant_runtime.sql Database schema and runtime permissions.
+.github/workflows/infrastructure.yml  Validates/deploys Bicep, calls publish.
+.github/workflows/publish.yml          Builds and deploys games to Azure.
+app.py adds safe request metrics and a SQL-backed health check.
+
+2. Prepare Azure and GitHub
+Open this project in VS Code. Sign in using your college account (browser):
+  az login --tenant algonquincollegelabs.onmicrosoft.com
+  az account show --output table
+  az group list --output table
+  az bicep version
+  az bicep build --file bootstrap.bicep
+  az bicep build --file main.bicep
+If Bicep is missing, run az bicep install. If using your personal Azure
+subscription, use az login and select that subscription instead. Verify the
+subscription and resource group before deployment. Use a dedicated resource
+group authorized for this project, NOT a shared resource group. Bootstrap
+requires permission to create managed identities and assign roles. The main
+pipeline requires registered Azure resource providers and supported regions,
+service tiers and quotas. Do not bypass college restrictions. Check that
+Microsoft.Web, Microsoft.Sql, Microsoft.Storage, Microsoft.Network,
+Microsoft.ManagedIdentity, Microsoft.Resources, Microsoft.ContainerInstance,
+Microsoft.Insights and Microsoft.OperationalInsights are registered; for an
+optional budget, also check Microsoft.Consumption. For example:
+  az provider show --namespace Microsoft.Insights --query registrationState -o tsv
+If a provider is not registered, ask the authorized subscription administrator
+or register it only if your lab permissions allow it.
+
+Upload ALL project source files to YOUR publisher repository on main,
+including bootstrap.bicep, main.bicep, modules/, scripts/, SQL files and both
+.github/workflows/ files. Keep the private content repository unchanged.
+Do not upload generated main.json, bootstrap.json, private content, or secrets.
+Keep Actions disabled until the configuration below is complete.
+
+In the publisher repo, Settings > Environments, create an environment named
+exactly infrastructure. Restrict deployment branches to main (selected
+branches), protect main from untrusted edits, and require approval if available
+and suitable for your account. Do not run workflows from untrusted branches.
+The infrastructure identity has Contributor and Role Based Access Control
+Administrator rights in the selected group; it can assign privileges there.
+For this reason, use a dedicated group and tightly control the repository.
+If the college cannot provide a dedicated authorized group, do not bootstrap
+there; use an approved personal project group instead.
+
+Add environment secrets (NOT variables) to infrastructure:
+  HOST_PASSWORD  - unique password of at least 16 characters for the host.
+  APP_SECRET     - stable random signing secret of at least 32 characters.
+Generate the latter with openssl rand -hex 32 and store it securely.
+Do not change APP_SECRET between deployments unless you intend to invalidate
+existing station cookies. Keep the existing repository Actions secret
+GAME_CONTENT_TOKEN (read-only content PAT) and repository Actions variable
+GAME_CONTENT_REPO = bubster79/game-content. No second deployment PAT is needed.
+Optional: add ALERT_EMAIL to infrastructure environment secrets for alert
+emails. Set AZURE_MONTHLY_BUDGET to a positive whole-number amount in the
+subscription billing currency in repository Actions variables for an optional
+budget. Leave both unset for the default; metric alerts still appear in Azure.
+Budget support varies by subscription. Keep the original budget start date on
+later updates if required by Azure (pass budgetStartDate in the parameter file). Removing these options does not delete
+previously created budget/action-group resources (incremental deployment).
+
+3. Bootstrap once from the local terminal
+Replace YOUR_RESOURCE_GROUP with the actual dedicated group name:
+  az deployment group create --name game-publisher-bootstrap \
+    --resource-group YOUR_RESOURCE_GROUP --template-file bootstrap.bicep \
+    --query properties.outputs.githubVariables.value --output json
+This creates the two federated identities and infrastructure role assignments.
+The command returns nine non-secret values. Copy each key and value into
+Settings > Secrets and variables > Actions > Variables in YOUR publisher:
+  AZURE_INFRA_CLIENT_ID
+  AZURE_CLIENT_ID
+  AZURE_TENANT_ID
+  AZURE_SUBSCRIPTION_ID
+  AZURE_RESOURCE_GROUP
+  AZURE_WEBAPP_NAME
+  AZURE_STORAGE_ACCOUNT
+  AZURE_PREFIX
+  AZURE_LOCATION
+Replace stale values if switching subscriptions or groups. The values must all
+come from the same bootstrap deployment. No Azure client secret is required.
+The infrastructure identity trusts the infrastructure environment; the
+publisher identity trusts the main branch. Main.bicep grants the publisher
+identity Website Contributor on the web app and Blob Data Contributor on the
+asset container. OIDC/RBAC changes may take several minutes to propagate.
+
+4. Run the initial deployment from GitHub
+Enable Actions. Go to Actions > Provision Azure and publish > Run workflow,
+select main, choose profile basic (default), and approve the infrastructure
+environment if configured. Choose standard only if S1 is permitted and the
+additional cost is acceptable. Both profiles deploy monitoring. Switching
+back to basic through this workflow removes the project's autoscale setting
+before deployment; if doing it manually, remove that setting first. Verify
+that the plan has returned to B1 with one instance.
+The first job compiles/validates main.bicep, provisions Azure resources, runs
+the SQL initialization script and verifies the resource names. The second
+job calls publish.yml directly as a reusable workflow, retrieves the private
+content, generates HTML, uploads assets and deploys Flask. No Azure-to-GitHub
+API call is involved. Check each job's logs and summary; the dashboard link
+is shown after the health check. This creates billable Azure resources.
+
+5. Publish later game updates
+Actions > Publish games to Azure > Run workflow > main > publish or unpublish.
+Do not rerun infrastructure for normal updates. To remove individual games,
+edit published-games.txt in your private content repository and publish.
+Unpublish disables game links while SQL records are retained. Azure resources
+remain running and may incur charges. A shared pipeline concurrency lock
+prevents manual publishing and infrastructure deployment from overlapping;
+avoid queuing multiple runs, as GitHub can replace older pending runs.
+
+6. Validate and troubleshoot
+Test /host/ using username host and HOST_PASSWORD. Create a team, assign a
+station, open a player link without login, complete text-only and emoji surveys,
+check progress and archiving, test unauthorized station access, unpublish and
+republish. Verify database records and private assets. /health verifies Flask and a read-only SQL query; it does not verify Blob
+access. No live deployment has been performed for this version.
+
+Monitoring verification in Azure Portal:
+- App Service > Health check: check /health and healthy status.
+- App Service > Metrics: Requests, Http 5xx; plan > Metrics: CPU Percentage.
+- SQL database > Metrics: DTU percentage; storage > Metrics: Transactions.
+- Log Analytics > Logs: run AppServiceConsoleLogs | take 20 and
+  AzureMetrics | take 20. Ingestion can take several minutes.
+- Application Insights > Logs: AppMetrics | where Name startswith "game."
+  (in the Application Insights query scope use customMetrics instead).
+  Open a test station and dashboard to generate telemetry; verify no tokens,
+  raw survey answers or complete request URLs appear in custom metrics.
+- Azure Monitor > Alerts > Alert rules: verify CPU, HTTP 5xx, SQL utilization.
+- Standard only: plan > Scale out: verify min 1, max 2 and rules. Run a
+  controlled test against approved demo content only, check autoscale run
+  history and document observed scaling if tested. Return to basic afterwards.
+- If configured, verify the budget and email recipient in Cost Management.
+  A budget does not stop charges; use the portal to monitor actual costs.
+- Record results, screenshots if useful, and any real errors in README before
+  final submission. Never include passwords, station tokens or client content.
+
+If infrastructure succeeds but publishing fails, run Publish games to Azure
+again after correcting the issue. If SQL setup fails, inspect the Azure
+deployment script logs. The script attempts to remove temporary-schema-admin
+on success and failure; if cleanup fails, remove that rule before retrying.
+The temporary container needs outbound access to download sqlcmd and detect
+its public IP, which must match SQL egress. Check ODBC Driver 18, identity/RBAC
+propagation and lab policies. Do not open SQL access broadly to fix failures.
+
+Optional local tests:
+  python3 -m venv .venv
+  source .venv/bin/activate
+  pip install -r requirements-build.txt pytest
+  python -m pytest -q
+
+7. Limits and cleanup
+SQL uses a restricted public endpoint and VNet service endpoint, not a private
+endpoint. Blob access is private by identity, with a public network endpoint
+for uploads. The setup identity remains SQL administrator. The infrastructure
+identity has broad control of the project group; remove its federated trust
+or roles when infrastructure work is complete if no further changes are needed.
+Only authorized main-branch code should have access to credentials and content.
+Public build logs could disclose asset filenames; use approved demo content or
+make the publisher private. Never upload generated games as public artifacts.
+Finish active games before republishing; team links are bearer credentials.
+Email summaries and historical reporting are not part of this migration.
+Old asset releases accumulate storage charges. Monitoring ingestion, metric alerts and Standard compute may also incur charges. Remove project resources and
+bootstrap identities/roles when finished, but never delete a shared group.
+On personal Azure, delete the dedicated project group after taking any needed
+screenshots and preserving authorized data. The original client is unaffected.

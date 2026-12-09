@@ -4,19 +4,68 @@ import json
 import hmac
 import smtplib
 import ssl
+import time
+import logging
 from email.message import EmailMessage
 from pathlib import Path
-from flask import Flask, request, jsonify, abort, redirect, send_from_directory, Response
+from flask import Flask, request, jsonify, abort, redirect, send_from_directory, Response, g
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from crud import execute, authorize_station, GameError
 from storage import serve_blob
+from db import transaction
+# The browser receives HTML from Flask and sends dashboard actions as JSON.
+# Flask checks access before sending private pages or media.
 # The generated HTML and Flask API run on the same website.
-app = Flask(__name__, static_folder=None)
+class SafeFlask(Flask):
+    # Never include request paths, database exception text or credentials in logs.
+    def log_exception(self, exc_info):
+        self.logger.error('Unhandled application error')
+
+app = SafeFlask(__name__, static_folder=None)
+app.logger.setLevel(logging.INFO)
+# Explicit metrics only, not automatic HTTP tracing (station links contain tokens).
+# Initialize once in each Gunicorn worker; do not use --preload.
+request_count = request_time = None
+if os.getenv('APPLICATIONINSIGHTS_CONNECTION_STRING'):
+    try:
+        from azure.monitor.opentelemetry.exporter import AzureMonitorMetricExporter
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+        exporter = AzureMonitorMetricExporter()
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=60000)
+        meter_provider = MeterProvider(metric_readers=[reader])
+        meter = meter_provider.get_meter('game-publisher')
+        request_count = meter.create_counter('game.requests', unit='1')
+        request_time = meter.create_histogram('game.request.duration', unit='ms')
+    except Exception:
+        app.logger.warning('Application metrics initialization failed')
+
+@app.before_request
+def start_timer():
+    g.request_started = time.perf_counter()
+
+@app.after_request
+def collect_metrics(response):
+    # Only fixed route templates and status classes, never URLs or survey data.
+    route = request.url_rule.rule if request.url_rule else 'unmatched'
+    status = str(response.status_code // 100) + 'xx'
+    if request_count is not None and request_time is not None:
+        try:
+            attributes = {'route': route, 'status': status}
+            request_count.add(1, attributes)
+            request_time.record((time.perf_counter() - g.request_started) * 1000, attributes)
+        except Exception:
+            pass  # Monitoring must not interrupt a game.
+    if response.status_code >= 500:
+        app.logger.warning('Request failed: route=%s status=%s', route, status)
+    return response
 app.config['MAX_CONTENT_LENGTH'] = 128 * 1024
 SITE = Path(__file__).resolve().parent / 'site'
 # The manifest lists valid games, stations and survey questions.
 MANIFEST = json.loads((SITE / 'manifest.json').read_text(encoding='utf-8'))
 RELEASE = (SITE / 'release.txt').read_text().strip()
+# A signed cookie lets a player request the assets of an assigned station.
+# The signature detects changes to the cookie; it does not encrypt the contents.
 # Sign station cookies so that a player cannot change their access details.
 SIGNER = URLSafeTimedSerializer(os.environ['APP_SECRET'], salt='station-cookie-v1')
 HOST_PASSWORD = os.environ['HOST_PASSWORD']
@@ -32,11 +81,25 @@ def safety_headers(response):
     response.headers['Cache-Control'] = 'private, no-store'
     return response
 
+# The host password is configured during deployment, not stored in this file.
+# HTTPS protects the Basic authentication header in transit.
 # Only the organizer may open the dashboard or manage teams.
 def require_host():
     auth = request.authorization
-    if not auth or auth.type != 'basic' or auth.username != 'host' or (not hmac.compare_digest((auth.password or '').encode(), HOST_PASSWORD.encode())):
-        abort(Response('Host login required.', 401, {'WWW-Authenticate': 'Basic realm="Game Publisher", charset="UTF-8"'}))
+    if (
+        not auth
+        or auth.type != 'basic'
+        or auth.username != 'host'
+        or (not hmac.compare_digest(
+            (auth.password or '').encode(),
+            HOST_PASSWORD.encode(),
+        ))
+    ):
+        abort(Response(
+            'Host login required.',
+            401,
+            {'WWW-Authenticate': 'Basic realm="Game Publisher", charset="UTF-8"'},
+        ))
 
 # Optional: send the survey report through a configured email provider.
 def mail_summary(game, sid, data):
@@ -50,7 +113,14 @@ def mail_summary(game, sid, data):
     teams = {t['id']: t['name'] + (' (Archived)' if t.get('archived') else '') for t in data['teams']}
     lines = [f'Session: {sid}']
     for r in data['responses']:
-        lines.extend(['', f"Team: {teams.get(r['teamId'], r['teamId'])}", r['stationTitle'], r['question'], f"{r['answer']} {r['answerLabel']}", r['suggestion']])
+        lines.extend([
+            '',
+            f"Team: {teams.get(r['teamId'], r['teamId'])}",
+            r['stationTitle'],
+            r['question'],
+            f"{r['answer']} {r['answerLabel']}",
+            r['suggestion'],
+        ])
     msg.set_content('\n'.join(lines))
     try:
         with smtplib.SMTP(os.environ['SMTP_HOST'], int(os.getenv('SMTP_PORT', '587')), timeout=15) as smtp:
@@ -85,10 +155,17 @@ def api():
         app.logger.error('Runtime operation failed')
         return (jsonify(ok=False, error='Service temporarily unavailable.'), 503)
 
-# Health check for the web process (not a database connectivity test).
+# Readiness: verify Flask and its SQL identity/network connection.
+# Do not disclose database errors or perform writes during a health check.
 @app.get('/health')
 def health():
-    return jsonify(ok=True)
+    try:
+        with transaction() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+        return jsonify(ok=True)
+    except Exception:
+        return jsonify(ok=False), 503
 
 @app.get('/')
 def root():
@@ -115,13 +192,25 @@ def station_page(game, station):
     if not authorize_station(game, station, *values):
         abort(403)
     response = send_from_directory(SITE / 'stations' / game / station, 'index.html')
-    response.set_cookie('station_access', SIGNER.dumps([game, station, *values]), max_age=12 * 3600, secure=True, httponly=True, samesite='Lax', path=f'/stations/{game}/{station}/')
+    response.set_cookie(
+        'station_access',
+        SIGNER.dumps([game, station, *values]),
+        max_age=12 * 3600,
+        secure=True,
+        httponly=True,
+        samesite='Lax',
+        path=f'/stations/{game}/{station}/',
+    )
     return response
 
 # Check the signed cookie before retrieving a private image or video.
 @app.get('/stations/<game>/<station>/<path:path>')
 def station_assets(game, station, path):
-    if station not in MANIFEST.get(game, {}) or path.endswith('.html') or any((p in ('', '.', '..') for p in path.split('/'))):
+    if (
+        station not in MANIFEST.get(game, {})
+        or path.endswith('.html')
+        or any((p in ('', '.', '..') for p in path.split('/')))
+    ):
         abort(404)
     try:
         values = SIGNER.loads(request.cookies.get('station_access', ''), max_age=12 * 3600)
