@@ -66,6 +66,30 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
     addressSpace: {
       addressPrefixes: ['10.42.0.0/16']
     }
+    subnets: [
+      {
+        name: 'app-integration'
+        properties: {
+          addressPrefix: '10.42.1.0/26'
+          networkSecurityGroup: {
+            id: nsg.id
+          }
+          delegations: [
+            {
+              name: 'appservice'
+              properties: {
+                serviceName: 'Microsoft.Web/serverFarms'
+              }
+            }
+          ]
+          serviceEndpoints: [
+            {
+              service: 'Microsoft.Sql'
+            }
+          ]
+        }
+      }
+    ]
   }
 }
 
@@ -98,24 +122,9 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
 // App Service uses the subnet for outbound traffic, not public inbound HTTPS.
 // The /26 subnet leaves addresses available for additional instances.
 // Delegate this subnet to App Service and enable the SQL service endpoint.
-resource subnet 'Microsoft.Network/virtualNetworks/subnets@2023-09-01' = {
+resource subnet 'Microsoft.Network/virtualNetworks/subnets@2023-09-01' existing = {
   parent: vnet
   name: 'app-integration'
-  properties: {
-    addressPrefix: '10.42.1.0/26'
-    networkSecurityGroup: {
-      id: nsg.id
-    }
-    delegations: [
-      {
-        name: 'appservice'
-        properties: {
-          serviceName: 'Microsoft.Web/serverFarms'
-        }
-      }
-    ]
-    serviceEndpoints: [{ service: 'Microsoft.Sql' }]
-  }
 }
 
 // 4. DATABASE
