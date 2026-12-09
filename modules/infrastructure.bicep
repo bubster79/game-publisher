@@ -365,7 +365,7 @@ resource reader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 // Allow the GitHub deployment identity to upload game assets.
 resource publisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: assets
-  name: guid(assets.id, githubIdentity.properties.principalId, 'publisher')
+  name: guid(assets.id, githubIdentity.id, 'publisher')
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
     principalId: githubIdentity.properties.principalId
@@ -376,7 +376,7 @@ resource publisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 // Allow GitHub to deploy the application code to this web app only.
 resource webPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: web
-  name: guid(web.id, githubIdentity.properties.principalId, 'webPublisher')
+  name: guid(web.id, githubIdentity.id, 'webPublisher')
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'de139f84-1756-47ae-9be6-808fbbe84772') // Website Contributor
     principalId: githubIdentity.properties.principalId
