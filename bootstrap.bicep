@@ -29,7 +29,7 @@ resource infrastructureTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/f
 }
 // Contributor creates and updates resources in this resource group.
 resource contributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(resourceGroup().id, infrastructureIdentity.properties.principalId, 'infra-contributor')
+  name: guid(resourceGroup().id, infrastructureIdentity.id, 'infra-contributor')
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')
     principalId: infrastructureIdentity.properties.principalId
@@ -38,7 +38,7 @@ resource contributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 // RBAC Administrator allows the pipeline to assign roles in this group.
 resource rbacAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(resourceGroup().id, infrastructureIdentity.properties.principalId, 'infra-rbac-admin')
+  name: guid(resourceGroup().id, infrastructureIdentity.id, 'infra-rbac-admin')
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'f58310d9-a9f6-439a-9e8d-f62e7b41a168')
     principalId: infrastructureIdentity.properties.principalId
