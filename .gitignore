@@ -1,0 +1,16 @@
+site/
+__pycache__/
+*.pyc
+.env
+.venv/
+.pytest_cache/
+game-content/
+*.bicepparam.local
+*.parameters.local.json
+main.json
+
+# Keep local deployment parameters and secrets out of Git.
+*.parameters.json
+*.bicepparam
+
+bootstrap.json
