@@ -1,0 +1,146 @@
+name: Provision Azure and publish
+
+# PURPOSE: create the Azure resources first, then call publish.yml.
+# The infrastructure environment holds the host secrets and restricts access.
+# Deliberately manual: resource provisioning can incur costs.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Basic is low cost; Standard enables autoscaling
+        type: choice
+        options: [basic, standard]
+        default: basic
+        required: true
+
+# OIDC needs id-token: write to request a short-lived Azure login token.
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: azure-game-deploy
+  cancel-in-progress: false
+
+jobs:
+  infrastructure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: infrastructure
+    steps:
+      - name: Check repository and branch
+        env:
+          CONTENT_REPO: ${{ vars.GAME_CONTENT_REPO }}
+        run: |
+          test "$GITHUB_REPOSITORY" = "bubster79/game-publisher"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$CONTENT_REPO" = "bubster79/game-content"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Use the infrastructure identity, not the routine publishing identity.
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_INFRA_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Compile Bicep
+        run: |
+          az bicep version || az bicep install
+          az bicep build --file main.bicep --outfile "$RUNNER_TEMP/main.json"
+      - name: Validate and deploy infrastructure
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          PREFIX: ${{ vars.AZURE_PREFIX }}
+          LOCATION: ${{ vars.AZURE_LOCATION }}
+          HOST_PASSWORD: ${{ secrets.HOST_PASSWORD }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          PROFILE: ${{ inputs.profile }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          MONTHLY_BUDGET: ${{ vars.AZURE_MONTHLY_BUDGET }}
+          EXPECTED_WEBAPP: ${{ vars.AZURE_WEBAPP_NAME }}
+          EXPECTED_STORAGE: ${{ vars.AZURE_STORAGE_ACCOUNT }}
+          EXPECTED_PUBLISHER: ${{ vars.AZURE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          # Write secrets to a private temporary parameter file, not CLI arguments.
+          umask 077
+          params=$(mktemp "$RUNNER_TEMP/bicep-params.XXXXXX.json")
+          trap 'rm -f "$params"' EXIT
+          python3 - "$params" <<'PY'
+          import json, os, sys
+          # Read secrets and settings from the runner environment.
+          password = os.environ['HOST_PASSWORD']
+          secret = os.environ['APP_SECRET']
+          if len(password) < 16 or len(secret) < 32:
+              raise SystemExit('Set HOST_PASSWORD (16+) and APP_SECRET (32+) in the infrastructure environment.')
+          profile = os.environ['PROFILE']
+          if profile not in ('basic', 'standard'):
+              raise SystemExit('Select basic or standard.')
+          budget = int(os.environ.get('MONTHLY_BUDGET') or '0')
+          email = os.environ.get('ALERT_EMAIL', '').strip()
+          if budget < 0 or (budget > 0 and not email):
+              raise SystemExit('A positive budget requires ALERT_EMAIL.')
+          values = dict(
+              hostPassword=password,
+              appSecret=secret,
+              prefix=os.environ['PREFIX'],
+              location=os.environ['LOCATION'],
+              deploymentProfile=profile,
+              alertEmail=email,
+              monthlyBudget=budget,
+          )
+          if not values['prefix'] or not values['location']:
+              raise SystemExit('Missing bootstrap variables.')
+          with open(sys.argv[1], 'w') as f:
+              json.dump({
+                  '$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#',
+                  'contentVersion': '1.0.0.0',
+                  'parameters': {k: {'value': v} for k, v in values.items()},
+              }, f)
+          PY
+          # Avoid logging deployment inputs and do not run CLI with --debug.
+          az deployment group validate --resource-group "$RESOURCE_GROUP" \
+            --template-file "$RUNNER_TEMP/main.json" --parameters "@$params" --output none
+          # Incremental Bicep deployment does not delete a previous conditional
+          # autoscale resource. Remove this project's rule before returning to B1.
+          if [[ "$PROFILE" == basic ]]; then
+            scale_name="${PREFIX}-plan-${EXPECTED_WEBAPP##*-}-autoscale"
+            found=$(az monitor autoscale list --resource-group "$RESOURCE_GROUP" --query "[?name=='$scale_name'].name | [0]" -o tsv)
+            if [[ "$found" == "$scale_name" ]]; then
+              az monitor autoscale delete --resource-group "$RESOURCE_GROUP" --name "$scale_name"
+            fi
+          fi
+          az deployment group create --name game-publisher \
+            --resource-group "$RESOURCE_GROUP" --template-file "$RUNNER_TEMP/main.json" \
+            --parameters "@$params" --query properties.outputs -o json > "$RUNNER_TEMP/outputs.json"
+          # Ensure publishing uses the exact resources that were provisioned.
+          python3 - "$RUNNER_TEMP/outputs.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1]) as f:
+              outputs = json.load(f)
+          for output, env in [
+              ('webAppName', 'EXPECTED_WEBAPP'),
+              ('storageAccountName', 'EXPECTED_STORAGE'),
+              ('githubClientId', 'EXPECTED_PUBLISHER'),
+          ]:
+              if outputs[output]['value'] != os.environ[env]:
+                  raise SystemExit(f'Bootstrap variable mismatch: {output}')
+          if outputs['databaseInitialized']['value'] is not True:
+              raise SystemExit('SQL initialization did not succeed.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('Infrastructure and SQL initialization succeeded.\n')
+              f.write('Profile: ' + outputs['selectedProfile']['value'] + '\n')
+              f.write('Log Analytics: ' + outputs['logWorkspaceName']['value'] + '\n')
+              f.write('Application Insights: ' + outputs['applicationInsightsName']['value'] + '\n')
+              f.write('Dashboard after publishing: ' + outputs['dashboardUrl']['value'] + '\n')
+          PY
+  # needs: infrastructure means publishing runs only after infrastructure succeeds.
+  # Reuse the existing publishing workflow; no API dispatch or deployment PAT.
+  publish:
+    needs: infrastructure
+    uses: ./.github/workflows/publish.yml
+    with:
+      action: publish
+      initial_deployment: true
+    secrets:
+      GAME_CONTENT_TOKEN: ${{ secrets.GAME_CONTENT_TOKEN }}
