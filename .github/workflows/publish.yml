@@ -135,7 +135,7 @@ jobs:
             --resource-group "$RESOURCE_GROUP" \
             --name "$WEBAPP" \
             --src-path /tmp/webapp.zip \
-            --type zip --clean true --restart true --output none
+            --type zip --clean true --restart true --track-status false --output none
       # The health endpoint checks Flask and its SQL connection before success.
       - name: Check deployed website
         env:
