@@ -23,7 +23,7 @@ resource infrastructureTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/f
   name: 'github-infrastructure'
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:bubster79/game-publisher:environment:infrastructure'
+        subject: 'repo:bubster79@83803644/game-publisher@1489232994:environment:infrastructure'
     audiences: ['api://AzureADTokenExchange']
   }
 }
@@ -58,7 +58,7 @@ resource publisherTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federa
   name: 'github-main'
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:bubster79/game-publisher:ref:refs/heads/main'
+    subject: 'repo:bubster79@83803644/game-publisher@1489232994:ref:refs/heads/main'
     audiences: ['api://AzureADTokenExchange']
   }
 }
