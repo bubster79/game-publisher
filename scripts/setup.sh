@@ -14,7 +14,7 @@ curl -fsSL --retry 3 --max-time 120 \
     -o "$work/sqlcmd.tar.bz2"
 # Verify the pinned release against Microsoft's published SHA-256 digest.
 printf '%s  %s\n' '92516d98c63d99b0994de5b61350c91f6915f9b76f139a59039fbcb225c2e987' "$work/sqlcmd.tar.bz2" | sha256sum -c -
-tar -xjf "$work/sqlcmd.tar.bz2" -C "$work"
+python3 -m tarfile -e "$work/sqlcmd.tar.bz2" "$work"
 sqlcmd=$(find "$work" -type f -name sqlcmd -print -quit)
 test -n "$sqlcmd"
 chmod +x "$sqlcmd"
