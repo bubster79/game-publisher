@@ -69,66 +69,15 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
   }
 }
 
-// Restrict inbound subnet traffic; App Service public HTTPS is handled by its
-// managed front end, not by this outbound integration subnet.
-// Keep required outbound HTTPS/DNS and Azure SQL redirect ports available.
+// Restrict unsolicited inbound subnet traffic.
+// Use Azure default outbound rules due to lab restrictions.
+// Public HTTPS is handled by the App Service front end.
+
 resource nsg 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
   name: '${prefix}-app-nsg'
   location: location
   properties: {
     securityRules: [
-      {
-        name: 'AllowSqlGateway'
-        properties: {
-          priority: 100
-          direction: 'Outbound'
-          access: 'Allow'
-          protocol: 'Tcp'
-          sourcePortRange: '*'
-          destinationPortRanges: ['1433', '11000-11999']
-          sourceAddressPrefix: 'VirtualNetwork'
-          destinationAddressPrefix: 'Sql'
-        }
-      }
-      {
-        name: 'AllowHttps'
-        properties: {
-          priority: 110
-          direction: 'Outbound'
-          access: 'Allow'
-          protocol: 'Tcp'
-          sourcePortRange: '*'
-          destinationPortRange: '443'
-          sourceAddressPrefix: 'VirtualNetwork'
-          destinationAddressPrefix: '*'
-        }
-      }
-      {
-        name: 'AllowDns'
-        properties: {
-          priority: 120
-          direction: 'Outbound'
-          access: 'Allow'
-          protocol: '*'
-          sourcePortRange: '*'
-          destinationPortRange: '53'
-          sourceAddressPrefix: 'VirtualNetwork'
-          destinationAddressPrefix: 'AzurePlatformDNS'
-        }
-      }
-      {
-        name: 'DenyOtherInternetOutbound'
-        properties: {
-          priority: 400
-          direction: 'Outbound'
-          access: 'Deny'
-          protocol: '*'
-          sourcePortRange: '*'
-          destinationPortRange: '*'
-          sourceAddressPrefix: '*'
-          destinationAddressPrefix: 'Internet'
-        }
-      }
       {
         name: 'DenyUnsolicitedInbound'
         properties: {
