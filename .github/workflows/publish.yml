@@ -36,7 +36,7 @@ jobs:
         with:
           repository: ${{ vars.GAME_CONTENT_REPO }}
           ref: main
-          token: ${{ secrets.GAME_CONTENTS_READ_TOKEN }}
+          token: ${{ secrets.GAME_CONTENT_TOKEN }}
           path: game-content
 
       - name: Set up Python
