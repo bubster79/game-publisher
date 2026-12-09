@@ -1,0 +1,105 @@
+name: Publish games to Azure
+
+# Run when Bicep requests the first publish, or the owner publishes/unpublishes.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Publish selected games or unpublish all games
+        type: choice
+        options: [publish, unpublish]
+        default: publish
+        required: true
+
+# Read repository files and request a temporary Azure identity token.
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: azure-game-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Enforce isolated repository
+        env:
+          CONTENT_REPO: ${{ vars.GAME_CONTENT_REPO }}
+        run: |
+          test "$GITHUB_REPOSITORY" = "bubster79/game-publisher"
+          test "$CONTENT_REPO" = "bubster79/game-content"
+      - uses: actions/checkout@v5
+      # Download content from the separate private repository.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          repository: ${{ vars.GAME_CONTENT_REPO }}
+          token: ${{ secrets.GAME_CONTENT_TOKEN }}
+          path: game-content
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build existing game content
+        run: |
+          if [[ "${{ inputs.action }}" == publish ]] && find game-content/games -type f \( -iname '*.pptx' -o -iname '*.ppsx' -o -iname '*.odp' \) -print -quit | grep -q .; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y libreoffice-impress
+          fi
+          pip install -r requirements-build.txt
+          list=game-content/published-games.txt
+          if [[ "${{ inputs.action }}" == unpublish ]]; then
+            list=/tmp/unpublished-games.txt
+            : > "$list"
+          fi
+          python build_game_site.py --games-dir game-content/games --published-games-file "$list" --output-dir site --api-url /api/game
+      # Sign in to Azure through OIDC; no permanent Azure secret is needed.
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Separate images and media from HTML; store each release privately.
+      - name: Upload private static assets and prepare release
+        env:
+          STORAGE: ${{ vars.AZURE_STORAGE_ACCOUNT }}
+        run: |
+          release="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p /tmp/game-assets
+          python - <<'PY'
+          from pathlib import Path
+          import shutil
+          for p in Path('site').rglob('*'):
+              if p.is_file() and p.suffix != '.html' and p.name not in ('manifest.json','.mystery-site-generated'):
+                  dest=Path('/tmp/game-assets')/p.relative_to('site')
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.move(p,dest)
+          PY
+          az storage blob upload-batch --account-name "$STORAGE" --auth-mode login --destination game-assets --destination-path "$release" --source /tmp/game-assets --overwrite false
+          printf '%s' "$release" > site/release.txt
+          rm -f site/.mystery-site-generated
+          mkdir /tmp/webapp
+          cp app.py crud.py db.py storage.py requirements.txt /tmp/webapp/
+          cp -r site /tmp/webapp/
+          (cd /tmp/webapp && zip -qr /tmp/webapp.zip .)
+      - name: Deploy web app with Entra authentication
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WEBAPP: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$WEBAPP" --src-path /tmp/webapp.zip --type zip --clean true --restart true
+      # Check that the newly deployed Flask process responds before reporting success.
+      - name: Check deployed website
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WEBAPP: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$WEBAPP" --query defaultHostName -o tsv)
+          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 10 --max-time 20 "https://$host/health"
+      - name: Dashboard link
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WEBAPP: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$WEBAPP" --query defaultHostName -o tsv)
+          echo "Dashboard: https://$host/host/" >> "$GITHUB_STEP_SUMMARY"
