@@ -1,4 +1,4 @@
-"""Private Blob Storage assets, streamed through App Service (including video ranges)."""
+"""Serve private files and videos from Azure Blob Storage through the web app."""
 import os
 import mimetypes
 from functools import lru_cache
@@ -7,9 +7,9 @@ from azure.storage.blob import BlobServiceClient
 from azure.core.exceptions import ResourceNotFoundError
 from flask import Response, abort, request
 
-# Azure checks the identity against the Storage Blob Data Reader role.
-# No account access key is required by the application.
-# Reuse the storage connection and authenticate with Azure managed identity.
+# Use the Storage Blob Data Reader role to access files.
+# No storage account key is needed.
+# Reuse the storage connection using managed identity.
 @lru_cache(maxsize=1)
 def container():
     service = BlobServiceClient(
@@ -18,7 +18,7 @@ def container():
     )
     return service.get_container_client(os.getenv('BLOB_CONTAINER', 'game-assets'))
 
-# Retrieve private files without giving the browser a storage account key.
+# Serve private files without exposing storage credentials.
 def serve_blob(path, release):
     # Each published release has its own asset folder in the private container.
     blob = container().get_blob_client(f'{release}/{path}')
@@ -34,7 +34,7 @@ def serve_blob(path, release):
         status = 200
         offset = 0
         length = size
-        # Video players request a byte range when seeking or resuming playback.
+        # Allow video players to request specific parts of a video.
         if request.headers.get('Range'):
             rng = request.range
             if not rng or rng.units != 'bytes' or len(rng.ranges) != 1:
@@ -49,7 +49,7 @@ def serve_blob(path, release):
         headers['Content-Length'] = str(length)
         if request.method == 'HEAD' or not length:
             return Response(status=status, headers=headers)
-        # Stream the file in chunks rather than loading it all into memory.
+        # Stream files in smaller chunks to reduce memory usage.
         stream = blob.download_blob(offset=offset, length=length)
         return Response(stream.chunks(), status=status, headers=headers, direct_passthrough=True)
     except ResourceNotFoundError:

@@ -2,7 +2,7 @@
 // This module runs setup.sh in a temporary Azure container. It creates the
 // database tables and gives the web app permission to use them.
 
-// Deployment scripts run inside Azure, not on the student's laptop.
+// Deployment scripts run inside Azure
 param location string
 param deploymentRun string
 param setupIdentityName string

@@ -67,3 +67,4 @@ resource scaling 'Microsoft.Insights/autoscaleSettings@2022-10-01' = {
     ]
   }
 }
+    

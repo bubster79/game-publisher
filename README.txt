@@ -1,351 +1,234 @@
-GAME PUBLISHER - AZURE MIGRATION
-CST8918 Final Project | Azure Bicep
+GAME PUBLISHER � AZURE MIGRATION
+================================
+CST8918 Final Project | Infrastructure as Code | Azure Bicep
 
-GITHUB REPOSITORY AND SUBMISSION CONTENTS
-=========================================
-For this assignment, I created separate GitHub repositories under my own
-account so the Azure migration would not affect the owner's live application.
+Supporting evidence: 
+- Screenshots.pdf contains sample deployment screenshots, DeployedAzure.svg (image listing deployed infra details).
+- Public repository: https://github.com/bubster79/game-publisher
+    - in this repo, under Github Actions, Workflows:
+        Provision Azure and publish: Used for the initial deployment or infrastructure changes. Publishing starts automatically only after infrastructure deployment and database initialization succeed.
+        Publish games to Azure: Used for normal game content updates, without redeploying infrastructure.
 
-The ZIP contains the complete set of application and infrastructure code
-files for my game-publisher repository. The same files are intended to be
-available in the public repository at:
 
-  https://github.com/bubster79/game-publisher
+1. PROJECT OVERVIEW
+-------------------
 
-The link is provided as additional information only. It is not required to
-review the code in the ZIP or to meet the assignment's submission format.
+Instead of building a simple application for this assignment, I chose to migrate an
+application I had already built and deployed. I wanted to apply Infrastructure as Code (IaC)
+using Azure Bicep and learn how to move an existing application to Azure.
 
-The following items are intentionally excluded from the submission:
+I built the application for a small corporate health and wellness business that runs murder
+mystery games. The owner can create websites for in-person, hybrid and online games without
+writing code. I reused the generator, dashboard and publishing workflow. I used my own
+GitHub repositories to avoid affecting the client's original application.
 
-  - Private game-content repository: the game materials are proprietary to
-    the business. They are excluded to protect the owner's intellectual
-    property and confidentiality.
-  - GitHub secrets and access tokens: these are private security settings
-    and must not be shared or included in source code.
-  - Azure credentials and passwords: these are specific to the deployment
-    environment and are excluded to prevent unauthorized access.
 
-The submitted code and DEPLOYMENT.txt explain how to set up the application.
-To reproduce a full deployment, a reviewer would need their own GitHub and
-Azure configurations and a separate game-content repository containing
-sample game materials. No access to the client's original repositories or
-credentials is needed when using independent sample content.
+2. EXISTING APPLICATION
+-----------------------
 
-1. THE ORIGINAL APPLICATION
-===========================
-The application is for a small corporate health and wellness business that
-runs murder mystery games for companies to promote health and wellness in a
-fun way. The web application was developed last month following several
-discussions with the owner to define their requirements. It is currently
-live under the owner's own GitHub account. The entire application and
-generated websites were kept on GitHub to reduce costs for the owner.
+The public game-publisher repository holds the Python generator and GitHub workflows. The
+private game-content repository holds the game materials. The host creates folders with
+numbered PDFs, images, videos and text files. Text files provide video links, feedback
+questions and settings. The host selects games in published-games.txt and runs a workflow to
+build the pages and dashboard. The original application was hosted on GitHub Pages.
 
-The owner can create game websites without writing code. The host dashboard
-allows the owner to create teams, assign game stations, share links and
-track progress and survey answers. Teams can be archived without losing
-their answers.
+Game host --> PDFs, media and text files
+                  |
+                  v
+          Private game-content repo
+                  |
+                  v
+Public game-publisher repo / GitHub Actions
+                  |
+                  v
+          build_game_site.py
+                  +--> Game pages
+                  +--> Host dashboard
 
-The original application uses two GitHub repositories (folders of files):
+The dashboard lets the host create teams, assign stations, share links, track progress and
+view feedback. Archiving teams keeps their game history. These features remain after
+migration.
 
-  game-content (private game files)
-          |
-          v
-  game-publisher (application code)
-          |
-          v
-  GitHub Actions runs build_game_site.py
-          |
-          v
-  GitHub Pages displays the game websites and dashboard
 
-The owner chooses which games to publish using published-games.txt in the
-content repository. GitHub Actions runs the Python program that builds the
-websites. Google Sheets stores the game data, such as team progress and
-survey answers. Google Apps Script connects the websites to the spreadsheet.
+3. AZURE ARCHITECTURE AND DESIGN CHOICES
+----------------------------------------
 
-  Game websites / dashboard --> Google Apps Script --> Google Sheets
+Host / players -- HTTPS --> App Service (Flask + HTML)
+                                |
+                                +--> Azure SQL Database
+                                +--> Private Blob Storage
 
-2. MIGRATING TO AZURE
-=====================
-For this assignment, I am moving a copy of the application to Azure using
-Bicep. Bicep allows me to describe the cloud resources in code instead of
-creating each one manually in the Azure portal.
+I chose a Basic B1 Linux App Service plan to run Flask and the game pages. Separate virtual
+machines and a load balancer are not needed for this small application. Azure SQL Basic (2
+GB) stores sessions, teams, progress and feedback. Standard LRS Blob Storage (Hot tier)
+stores media separately from the application. These options help keep costs low (Microsoft,
+n.d.-a, n.d.-e).
 
-I am using separate GitHub repositories under my own account. The owner's
-live application and existing game records will not be changed.
 
-  Original application       New application
-  --------------------       ---------------
-  GitHub Pages          -->  Azure App Service
-  Google Apps Script    -->  Python Flask application
-  Google Sheets         -->  Azure SQL Database
-  Website media files   -->  Azure Blob Storage
-  GitHub Actions        -->  GitHub Actions (kept)
+4. SECURITY AND NETWORKING
+--------------------------
 
-The game website generator and the familiar publishing process are kept.
-The main change is where the application runs and where the data is stored.
+App Service --> VNet integration subnet --> SQL service endpoint --> SQL
+                        |
+                       NSG
 
-  Host and players
-         |
-         v
-  Azure App Service (website and Flask application)
-         |
-         +--> Azure SQL Database (game records)
-         |
-         +--> Azure Blob Storage (game assets)
+App Service connects to SQL through a virtual network (VNet) subnet and a SQL service
+endpoint. SQL requires Microsoft Entra authentication. A network security group (NSG) blocks
+incoming subnet traffic. Default outgoing rules are used. SQL uses a restricted public endpoint, not a private endpoint. Blob Storage has
+a public network endpoint, but its container is private and storage account keys are
+disabled (Microsoft, n.d.-d).
 
-The host uses the username 'host' and a password chosen during deployment.
-Players use their assigned game links instead of creating accounts. Flask
-checks that players have access to their assigned stations. A feature for
-changing the host password through the dashboard can be added in the future.
-Email survey summaries are not included in this migration; the old email
-button remains but email delivery is not configured.
+GitHub signs in to Azure using OpenID Connect (OIDC) without a permanent Azure secret
+(GitHub, n.d.). Four managed identities handle infrastructure, publishing, SQL setup and
+application access. The infrastructure identity manages resources and roles in the project
+group. The publishing identity has permissions limited to the web app and game storage
+container. Flask uses its own identity to access SQL and Blob Storage without passwords or
+keys. The setup identity remains SQL administrator.
 
-3. WHY I CHOSE THESE AZURE SERVICES
-===================================
-The application mainly displays prepared game pages and saves small amounts
-of text. I chose a small, low-cost setup that can be expanded later.
+The host password and signing secret are stored in a GitHub environment restricted to main.
+A read-only token retrieves private game content. Flask checks player access before serving
+private pages and media.
 
-Azure App Service (Basic B1)
-  Runs the website and Python Flask application on one server instance.
-  Azure manages the underlying servers and incoming web traffic. I do not
-  need separate virtual machines or a dedicated load balancer. I included
-  an optional Standard plan for automatic scaling (Microsoft, n.d.-e).
 
-Azure SQL Database (Basic, 2 GB)
-  Stores teams, station progress and survey answers. These are small records
-  that fit well in database tables. Azure provides backups and local
-  redundancy. Extra database servers or read replicas would increase costs
-  without a clear need for this application (Microsoft, n.d.-a).
-
-Azure Blob Storage (Standard LRS, Hot tier)
-  Stores images and other game assets separately from the database. The
-  storage container is private. Local redundancy (LRS) keeps copies of the
-  data within one location at a lower cost than regional backup options.
-  It does not protect against the loss of an entire region.
-
-Networking and security
-  A virtual network (VNet) gives the application a defined network path to
-  SQL. A network security group (NSG) controls permitted traffic. A SQL
-  service endpoint allows SQL to recognize the application subnet.
-
-  App Service --> VNet subnet --> SQL service endpoint --> SQL Database
-
-  Azure's built-in routing is sufficient, so custom routes and a separate
-  internet gateway are not needed (Microsoft, n.d.-d). The website uses
-  HTTPS. SQL has a restricted public endpoint, and Blob Storage has a public
-  network endpoint but requires permission to read the private container.
-  These are not private endpoints.
-
-  Managed identities give Azure services their own identity so they can
-  connect without database passwords or storage keys. Azure permissions
-  (RBAC) and SQL permissions control what each identity can do.
-
-  Four identities are used for different jobs:
-    Infrastructure - creates resources and assigns Azure permissions.
-    Publishing     - deploys the website and uploads assets.
-    Database setup - creates tables and gives the application SQL access.
-    Application    - reads assets and uses the database during games.
-
-  GitHub uses OIDC, a way to sign in to Azure with short-lived credentials
-  instead of a saved Azure password (GitHub, n.d.). The infrastructure
-  identity has broad access within the project resource group, so its
-  GitHub environment must be protected. The host password, app signing
-  secret and game-content access token must be kept out of the code.
-
-4. HOW THE PROJECT FILES WORK TOGETHER
-=====================================
-There are three main parts: creating Azure resources, publishing the
-website and running the application.
-
-A. Creating the Azure infrastructure
-------------------------------------
-
-  bootstrap.bicep (one-time GitHub identity setup)
-          |
-          | Set up GitHub using the identity details.
-          v
-  infrastructure.yml (GitHub Actions)
-          |
-          v
-  main.bicep (main deployment file)
-          |
-          +--> modules/monitoring.bicep     - creates monitoring services
-          +--> modules/infrastructure.bicep - creates Azure resources
-          +--> modules/setup.bicep          - prepares the SQL database
-          |          |
-          |          v
-          |    scripts/setup.sh
-          |          +--> schema.sql        - creates tables
-          |          +--> grant_runtime.sql - gives the app SQL access
-          |
-          +--> modules/alerts.bicep         - creates warning rules
-          +--> modules/autoscale.bicep      - optional scaling
-          +--> modules/budget.bicep         - optional budget alerts
-
-bootstrap.bicep is run once to allow GitHub to connect securely to Azure.
-infrastructure.yml then runs main.bicep, which calls smaller Bicep files
-called modules. Each module has a separate job, making the code easier to
-understand and reuse. The arrows show connections, not the exact order of
-execution; Bicep handles resource dependencies.
-
-Creating the database does not create the application's tables. setup.sh
-runs the two SQL files in a temporary Azure container. It temporarily allows
-its connection through the SQL firewall and attempts to remove that rule
-when finished. This avoids having to create the tables manually (Microsoft,
-n.d.-h). The setup identity remains the SQL administrator.
-
-B. Building and publishing the website
+5. INFRASTRUCTURE DEPLOYMENT AND CI/CD
 --------------------------------------
 
-  infrastructure.yml (after successful infrastructure setup)
-          |
-          v
-  publish.yml <--- private game-content repository
-          |
-          v
-  build_game_site.py (generates website files)
-          |
-          +--> Game assets --------> Blob Storage
-          |
-          +--> HTML + Python files -> App Service
+bootstrap.bicep --> GitHub variables and secrets
+                          |
+                          v
+                infrastructure.yml --> main.bicep
+                          |              +--> infrastructure
+                          |              +--> monitoring / alerts
+                          |              +--> autoscale / budget (optional)
+                          |              +--> setup --> setup.sh --> SQL scripts
+                          v
+                     publish.yml --> Python generator
+                          +--> Media --> Blob Storage
+                          +--> Flask + HTML --> App Service
+                          v
+                    /health --> Dashboard link
 
-publish.yml is the GitHub Actions workflow that builds and deploys the
-website. It uses a read-only token to retrieve the private game files.
-build_game_site.py creates the game pages, dashboard and game definitions.
-requirements-build.txt lists the Python packages needed to build them.
-The workflow also creates a release.txt file so the application knows which
-version of the game assets to use.
+Bicep modules group related resources. The setup.sh script runs in Azure, using schema.sql
+and grant_runtime.sql to create tables and give the web app permissions. It removes the
+temporary SQL firewall rule after setup and tries to remove it if setup fails (Microsoft,
+n.d.-h). Publishing builds pages, uploads media into separate release folders and deploys
+Flask and HTML. I chose Bicep for Azure and kept GitHub Actions rather than switching to
+Azure Pipelines so I could reuse the publishing workflow.
 
-I kept GitHub Actions because it already worked for the original application.
-Azure Pipelines could do similar work, but changing platforms would add
-unnecessary setup. Bicep is designed for Azure, while a tool such as Terraform
-can also work with other cloud providers.
+Initial deployment: Sign in to an authorized Azure subscription, install Bicep, compile
+bootstrap.bicep and main.bicep, and create a dedicated resource group. Upload the source
+files to main. Create the infrastructure GitHub environment restricted to main. Add
+HOST_PASSWORD (16+ characters) and APP_SECRET (32+ characters) as environment secrets.
+Generate and keep APP_SECRET using openssl rand -hex 32. Add repository secret
+GAME_CONTENT_TOKEN and variable GAME_CONTENT_REPO. Run:
 
-C. Running the website and dashboard
+az deployment group create --name game-publisher-bootstrap \
+  --resource-group rg-cst8918-game-publisher \
+  --template-file bootstrap.bicep \
+  --query properties.outputs.githubVariables.value --output json
+
+Copy the nine bootstrap outputs into GitHub repository variables: AZURE_INFRA_CLIENT_ID,
+AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP,
+AZURE_WEBAPP_NAME, AZURE_STORAGE_ACCOUNT, AZURE_PREFIX and AZURE_LOCATION. For this project, set
+AZURE_LOCATION to canadaeast. Enable Actions and run Provision Azure and publish with basic.
+It validates Bicep, creates resources, sets up SQL and calls publish.yml. For other
+repositories, update the repository checks and OIDC settings.
+
+Later updates: Edit the game files and published-games.txt, then run Publish games to Azure.
+Unpublishing removes game pages but keeps SQL records. Normal game updates do not require
+Bicep again.
+
+
+6. MONITORING, SCALING AND COSTS
+--------------------------------
+
+I used Log Analytics, Application Insights and Azure Monitor. Alerts warn when average CPU
+or SQL DTU usage is above 80% for 15 minutes, or server errors exceed five in five minutes.
+Custom metrics track request counts and response times without full station links or survey
+answers. HTTP access logs are disabled to protect station tokens (Microsoft, n.d.-c,
+n.d.-f).
+
+Basic B1 runs one instance. Optional Standard S1 can scale from one to two instances. It
+adds an instance when average CPU is above 70% for ten minutes and removes one below 30% for
+fifteen minutes, with a five-minute wait between scaling actions (Microsoft, n.d.-b,
+n.d.-e). Small service plans, 30-day log retention, a 1 GB daily log limit and optional
+budget alerts at 80% and 100% help manage costs. Budgets do not stop charges (Microsoft,
+n.d.-g).
+
+
+7. DEPLOYMENT RESULTS AND LIMITATIONS
+-------------------------------------
+
+I deployed using the college subscription in Canada East with Basic. The separate publishing
+workflow took 2 minutes 51 seconds. Host login worked and /health returned HTTP 200, showing
+Flask could connect to SQL. Azure showed 19 resources and seven successful deployments. The
+SQL firewall blocked a query-editor connection. I left the firewall unchanged.
+
+Assumptions and limitations: The subscription must allow the required services, permissions
+and quotas. The health check does not test all game features or Blob Storage. Full game and
+private-media tests, Standard scaling, budget alerts and email notifications were not
+verified. Local generator tests use python -m pytest -q after installing
+requirements-build.txt and pytest. Basic has no high availability. Email delivery is not
+configured, and historical reporting is not included. Private content and secrets are
+excluded. Old media releases can add costs. Finish active games before republishing and
+remove only unused releases. Clean up only the project resources to avoid further charges.
+
+
+8. DEPLOYMENT ERRORS AND RESOLUTIONS
 ------------------------------------
 
-  Host / player browser
-          |
-          v
-        app.py
-          |
-          +--> Generated website pages
-          +--> crud.py --> db.py --> SQL Database
-          +--> storage.py ---------> Blob Storage
+Bicep compilation (BCP120). Principal IDs were not available when Bicep needed to name role
+assignments. I used resource IDs for the names and kept principal IDs for assigning
+permissions.
 
-  app.py     - runs the website, checks access and handles requests.
-  crud.py    - handles game actions, such as saving answers and archiving.
-  db.py      - connects to SQL and saves or rolls back database changes.
-  storage.py - retrieves private images and other game assets.
+GitHub authentication (AADSTS700213). Azure rejected the GitHub login. I updated both OIDC
+subjects with the GitHub owner and repository IDs, then ran bootstrap again.
 
-For example, when a player submits a survey, app.py receives the answer,
-crud.py handles the game action and db.py saves the answer in SQL. The
-host dashboard can then retrieve the player's progress and response.
+Regional quota. Canada Central had no B1 quota. I tested Canada East, removed temporary
+resources and changed AZURE_LOCATION to canadaeast.
 
-Other files:
-  requirements.txt        - Python packages needed to run the application.
-  DEPLOYMENT.txt          - detailed instructions for setup and testing.
-  tests/test_generator.py - tests the website generator locally.
-  .gitignore              - keeps unnecessary local files out of GitHub.
-  README.txt              - explains the project and design choices.
+NSG rule rejection. The lab rejected custom Allow rules. I kept the incoming deny rule and
+default outgoing rules, along with SQL endpoint and identity checks.
 
-5. MONITORING, SCALING AND COSTS
-================================
-I added monitoring to help find problems and check whether more computing
-power is needed (Microsoft, n.d.-c, n.d.-f).
+Missing tar command. The setup script could not extract sqlcmd. I used Python's tarfile
+module instead and kept the checksum check.
 
-  Azure resource metrics / selected logs --> Log Analytics
-  Flask performance data --> Application Insights --> Log Analytics
-  Azure Monitor --> Warning alerts --> Optional email notifications
+Subnet already in use. Bicep tried to remove the subnet while App Service was using it. I
+defined it inside the VNet and referenced it elsewhere.
 
-Azure Monitor warns when average CPU or SQL usage is above 80% for 15
-minutes, or when there are more than five server errors in five minutes.
-Application Insights tracks request counts and response times. Custom
-performance data does not include passwords, team links or survey answers.
-The /health check tests the website and a SQL connection, not every game
-feature. Detailed access and query logs are not collected.
+Publishing timeout. GitHub reported a startup timeout although Flask was running. I added
+--track-status false to az webapp deploy and kept the separate health check. Publishing then
+succeeded. The exact cause was not confirmed.
 
-The same Bicep code supports two deployment options:
+The Node.js 20 warning from azure/login did not stop deployment.
 
-  Basic (default)              Standard (optional)
-  ---------------              -------------------
-  B1, one instance             S1, one or two instances
-  No automatic scaling         Automatic scaling based on CPU
 
-Standard adds an instance when average CPU stays above 70% for 10 minutes
-and removes one below 30% for 15 minutes. There is a five-minute wait
-between scaling actions. These example settings need load testing. Both
-options use the same database and storage setup. Basic costs less but a
-single instance does not provide high availability (Microsoft, n.d.-b,
-n.d.-e).
+9. REFERENCES
+-------------
 
-Small service plans, a two-instance limit, 30-day log retention and a
-1 GB/day log ingestion cap help manage costs. An optional monthly budget
-sends warnings at 80% and 100%. It does not stop spending. Azure hosting,
-storage and monitoring can still cost money (Microsoft, n.d.-g).
-
-6. DEPLOYING AND UPDATING THE APPLICATION
-========================================
-First deployment:
-
-  Azure login --> bootstrap.bicep --> GitHub setup
-      --> infrastructure.yml --> Azure resources and SQL setup
-      --> publish.yml --> Website and health check
-
-Later game updates:
-
-  Add game files --> Edit published-games.txt --> Run publish.yml
-      --> Updated game websites
-
-The owner can still publish and unpublish games without changing the code.
-Unpublishing makes game links unavailable but keeps SQL records. Azure
-resources continue running and can incur costs. Bicep is not needed again
-for ordinary game updates. DEPLOYMENT.txt contains the exact steps.
-
-7. TESTING AND LIMITATIONS
-==========================
-Local checks in the previous package passed for Python, the website
-generator, workflow files and shell scripts. The generator test covers
-survey pages, archive controls and unpublishing. These checks do not prove
-that the application works on Azure.
-
-Before submission I still need to compile and validate Bicep, deploy to
-Azure, test the website, database and storage connections, check the host
-and player features, and verify monitoring and optional scaling.
-
-  Azure deployment: Not yet verified.
-  Deployment problems and solutions: To be added after testing.
-  Automatic scaling test: Not yet performed.
-
-The college subscription may restrict some resources or permissions. I
-will document any problems and how they were resolved. If necessary, I
-will use an authorized personal Azure subscription. The design is for a
-small business, not a large enterprise, so more expensive infrastructure
-is intentionally left out as explained above.
-
-8. REFERENCES
-=============
 GitHub. (n.d.). Configuring OpenID Connect in Azure. GitHub Docs.
-    https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure
-Microsoft. (n.d.-a). Availability through local and zone redundancy.
-    Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/azure-sql/database/high-availability-sla
+https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure
+
+Microsoft. (n.d.-a). Availability through local and zone redundancy. Microsoft Learn.
+https://learn.microsoft.com/en-us/azure/azure-sql/database/high-availability-sla
+
 Microsoft. (n.d.-b). Autoscale common metrics. Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+
 Microsoft. (n.d.-c). Diagnostic settings in Azure Monitor. Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/azure-monitor/platform/diagnostic-settings
-Microsoft. (n.d.-d). Integrate your app with an Azure virtual network.
-    Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration
-Microsoft. (n.d.-e). Manage scale up and scale out in Azure App Service.
-    Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/app-service/manage-scale-up
-Microsoft. (n.d.-f). Microsoft OpenTelemetry exporter for Azure Monitor.
-    Microsoft Learn.
-    https://learn.microsoft.com/en-us/python/api/overview/azure/monitor-opentelemetry-exporter-readme
-Microsoft. (n.d.-g). Quickstart: Create a budget with a Bicep file.
-    Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-create-budget-bicep
+https://learn.microsoft.com/en-us/azure/azure-monitor/platform/diagnostic-settings
+
+Microsoft. (n.d.-d). Integrate your app with an Azure virtual network. Microsoft Learn.
+https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration
+
+Microsoft. (n.d.-e). Manage scale up and scale out in Azure App Service. Microsoft Learn.
+https://learn.microsoft.com/en-us/azure/app-service/manage-scale-up
+
+Microsoft. (n.d.-f). Microsoft OpenTelemetry exporter for Azure Monitor. Microsoft Learn.
+https://learn.microsoft.com/en-us/python/api/overview/azure/monitor-opentelemetry-exporter-readme
+
+Microsoft. (n.d.-g). Quickstart: Create a budget with a Bicep file. Microsoft Learn.
+https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-create-budget-bicep
+
 Microsoft. (n.d.-h). Use deployment scripts in Bicep. Microsoft Learn.
-    https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deployment-script-bicep
+https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deployment-script-bicep

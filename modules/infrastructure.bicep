@@ -1,8 +1,7 @@
 // APPLICATION INFRASTRUCTURE
-// Defines the compute, network, database, storage and their access controls.
-// Managed identities are Azure-managed accounts for services, not people.
+// Defines Azure resources and their access permissions.
+// Managed identities allow Azure services to authenticate without passwords.
 
-// Resource-group module: all application Azure infrastructure.
 param location string = resourceGroup().location
 @minLength(3)
 @maxLength(16)
@@ -26,7 +25,7 @@ var storageName = 'gp${suffix}'
 var dbName = 'gamepublisher'
 
 // 1. IDENTITIES
-// Separate identities keep database setup, web runtime and publishing apart.
+// Use separate identities for database setup, application access and publishing.
 resource setupIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${prefix}-setup-${suffix}'
   location: location
@@ -35,18 +34,18 @@ resource runtimeIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-
   name: '${prefix}-runtime-${suffix}'
   location: location
 }
-// Bootstrap creates the publisher identity and its GitHub trust once.
+//The bootstrap file creates the publishing identity and configures GitHub authentication.
 resource githubIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
   name: '${prefix}-github-${suffix}'
 }
 
 // 2. COMPUTE
-// App Service plan: provides the Linux compute for the Flask application.
+// Create a Linux App Service plan for the Flask application
 resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: '${prefix}-plan-${suffix}'
   location: location
   kind: 'linux'
-  // Basic keeps costs low; Standard supports the optional scaling rules.
+  // Basic reduces costs. Standard supports autoscaling.
   sku: {
     name: deploymentProfile == 'standard' ? 'S1' : 'B1'
     tier: deploymentProfile == 'standard' ? 'Standard' : 'Basic'
@@ -58,7 +57,7 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
 }
 
 // 3. NETWORKING
-// Virtual network: gives the web app a controlled path to SQL.
+// Create a virtual network for secure database access.
 resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
   name: '${prefix}-vnet'
   location: location
@@ -93,9 +92,9 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
   }
 }
 
-// Restrict unsolicited inbound subnet traffic.
-// Use Azure default outbound rules due to lab restrictions.
-// Public HTTPS is handled by the App Service front end.
+// Block incoming traffic to the subnet.
+// Use Azure default outbound rules.
+// App Service handles incoming HTTPS requests.
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
   name: '${prefix}-app-nsg'
@@ -119,16 +118,16 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
   }
 }
 
-// App Service uses the subnet for outbound traffic, not public inbound HTTPS.
-// The /26 subnet leaves addresses available for additional instances.
-// Delegate this subnet to App Service and enable the SQL service endpoint.
+// App Service uses this subnet for outgoing traffic only.
+// The subnet has enough IP addresses for additional instances.
+// Reference the existing App Service subnet.
 resource subnet 'Microsoft.Network/virtualNetworks/subnets@2023-09-01' existing = {
   parent: vnet
   name: 'app-integration'
 }
 
 // 4. DATABASE
-// SQL logical server: use Microsoft Entra authentication, not SQL passwords.
+// Use Microsoft Entra authentication instead of SQL passwords.
 resource sql 'Microsoft.Sql/servers@2023-08-01' = {
   name: '${prefix}-sql-${suffix}'
   location: location
@@ -147,9 +146,7 @@ resource sql 'Microsoft.Sql/servers@2023-08-01' = {
   }
 }
 
-// A service endpoint allows SQL to recognize traffic from this subnet.
-// SQL also requires an authorized database identity.
-// Permit SQL connections from the App Service subnet.
+// Allow database connections from the App Service subnet. A valid database identity is still required.
 resource sqlVnet 'Microsoft.Sql/servers/virtualNetworkRules@2023-08-01' = {
   parent: sql
   name: 'app-subnet'
@@ -159,7 +156,7 @@ resource sqlVnet 'Microsoft.Sql/servers/virtualNetworkRules@2023-08-01' = {
   }
 }
 
-// The setup identity can temporarily open and close its own SQL firewall rule.
+// Allow the setup identity to manage temporary SQL firewall access.
 resource setupSqlRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: sql
   name: guid(sql.id, setupIdentity.id, 'sql-setup')
@@ -186,7 +183,7 @@ resource database 'Microsoft.Sql/servers/databases@2023-08-01' = {
 }
 
 // 5. STORAGE
-// Storage account: holds generated game images, video and other static assets.
+// Store game images, videos and other static files.
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageName
   location: location
@@ -218,7 +215,7 @@ resource assets 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-
 }
 
 // 6. APPLICATION
-// Linux web app: runs Flask and receives a user-assigned managed identity.
+// Create a Linux web app for Flask with a managed identity.
 resource web 'Microsoft.Web/sites@2023-12-01' = {
   name: appName
   location: location
@@ -291,7 +288,7 @@ resource web 'Microsoft.Web/sites@2023-12-01' = {
 }
 
 // 7. ACCESS PERMISSIONS
-// Disable password-based deployment; GitHub uses Entra OIDC instead.
+// Disable password-based deployment. GitHub uses OIDC authentication.
 resource scmPolicy 'Microsoft.Web/sites/basicPublishingCredentialsPolicies@2023-12-01' = {
   parent: web
   name: 'scm'
@@ -343,8 +340,8 @@ resource webPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 // 8. MONITORING
-// Centralize safe console/platform logs and aggregate platform metrics.
-// Do not collect HTTP access logs, which may contain station-link tokens.
+// Send application logs and Azure metrics to Log Analytics.
+// Disable HTTP access logging to avoid exposing station access tokens.
 resource webDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   name: 'game-monitoring'
   scope: web
@@ -378,7 +375,7 @@ resource planDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previ
     }]
   }
 }
-// SQL and storage send metrics, not detailed query or asset-access logs.
+// Collect SQL and storage metrics without detailed activity logs.
 resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   name: 'game-monitoring'
   scope: database

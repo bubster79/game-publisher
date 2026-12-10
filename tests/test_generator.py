@@ -1,4 +1,4 @@
-"""Local regression smoke tests; run with pytest after installing build deps."""
+"""Run basic tests locally using pytest after installing the required packages.."""
 import json
 from pathlib import Path
 import sys

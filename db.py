@@ -1,4 +1,4 @@
-"""Runtime-only Azure SQL connection. No passwords in the source repository."""
+"""Connect to Azure SQL without storing passwords in the code."""
 import os
 from contextlib import contextmanager
 import pyodbc
@@ -6,7 +6,7 @@ import pyodbc
 # Open a database connection using the App Service managed identity.
 @contextmanager
 def transaction():
-    # Azure supplies a token for the identity named by AZURE_CLIENT_ID.
+    # Azure provides an access token for the managed identity.
     # ODBC encrypts the SQL connection and checks the server certificate.
     connection_string = (
         'Driver={ODBC Driver 18 for SQL Server};'
@@ -16,7 +16,7 @@ def transaction():
         f'Authentication={os.getenv("SQL_AUTH_MODE", "ActiveDirectoryMsi")};'
         f'UID={os.environ["AZURE_CLIENT_ID"]};'
     )
-    # A transaction groups database work into one unit.
+    # Group database operations into a single transaction.
     conn = pyodbc.connect(connection_string, timeout=15, autocommit=False)
     # Commit successful changes; undo changes if any operation fails.
     try:

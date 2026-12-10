@@ -1,5 +1,5 @@
--- Run as the Azure SQL Microsoft Entra administrator, against the game database.
--- Non-destructive on repeat; future schema changes require migrations.
+-- Run on the game database using the Microsoft Entra administrator account.
+-- Running this script again preserves existing data. Future database structure changes require migrations.
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 -- A game session has one host and can contain several teams.
@@ -11,7 +11,7 @@ CREATE TABLE dbo.game_sessions (
     created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
     ended_at datetime2 NULL
 );
--- Store team details and an archived flag; do not erase game history.
+-- Store team details and archive teams to preserve game history.
 IF OBJECT_ID('dbo.teams','U') IS NULL
 CREATE TABLE dbo.teams (
     session_id varchar(80) NOT NULL,

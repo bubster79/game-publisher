@@ -391,7 +391,7 @@ document.querySelectorAll('[data-slideshow]').forEach((show) => {
 
 
 def slugify(value: str) -> str:
-    """Return a readable, URL-safe slug."""
+    """Create a name suitable for a URL."""
     value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
     value = re.sub(r"[^A-Za-z0-9]+", "-", value).strip("-").lower()
     return value or "game"
@@ -409,7 +409,7 @@ def safe_read_text(path: Path) -> str:
 
 
 def read_game_styles(game_dir: Path) -> dict[str, str]:
-    """Read optional, beginner-editable colours and font from styles.txt."""
+    """Read custom colours and font from styles.txt."""
     style_path = game_dir / "styles.txt"
     if not style_path.is_file():
         return {}
@@ -437,7 +437,7 @@ def read_game_styles(game_dir: Path) -> dict[str, str]:
 
 
 def render_game_theme(styles: dict[str, str]) -> str:
-    """Make small CSS overrides; the normal CSS remains the default theme."""
+    """Apply custom styles to the default theme."""
     css_variables = {
         "background": "--paper",
         "text": "--ink",
@@ -455,7 +455,7 @@ def render_game_theme(styles: dict[str, str]) -> str:
 
 
 def find_matching_media(media_dir: Path, pdf_stem: str) -> list[Path]:
-    """Find media files whose name before the extension matches the PDF."""
+    """Find media files with matching PDF names."""
     if not media_dir.is_dir():
         return []
     matches = []
@@ -467,7 +467,7 @@ def find_matching_media(media_dir: Path, pdf_stem: str) -> list[Path]:
 
 
 def find_slideshow_images(media_dir: Path, pdf_stem: str) -> list[Path]:
-    """Images inside media/<exact PDF stem>/ form an ordered slideshow."""
+    """Find slideshow images in the matching media folder."""
     if not media_dir.is_dir():
         return []
     slide_dir = next(
@@ -499,7 +499,7 @@ def find_matching_presentation(media_dir: Path, pdf_stem: str) -> Path | None:
 
 
 def render_uploaded_slideshow(source: Path, media_out_dir: Path, slug: str, dpi: int) -> list[str]:
-    """Convert an uploaded deck to PDF if needed, then render it as slide images."""
+    """Convert presentations to PDF and generate slide images."""
     if source.suffix.casefold() == ".pdf":
         pdf_path = source
         return build_page_images(pdf_path, media_out_dir, f"{slug}-slide", dpi)
@@ -541,7 +541,7 @@ def page_title(pdf_path: Path) -> str:
 
 
 def read_page_title_overrides(game_dir: Path, records: list[dict]) -> dict[int, dict[str, str]]:
-    """Read optional per-page menu and banner titles from page_titles.csv."""
+    """Read custom page titles from page_titles.csv."""
     csv_path = game_dir / "page_titles.csv"
     if not csv_path.is_file():
         return {}
@@ -617,7 +617,7 @@ def read_page_links(path: Path) -> dict[str, str]:
 
 
 def youtube_embed_url(url: str, source: Path) -> str:
-    """Convert a normal YouTube watch/share URL into an embed URL."""
+    """Convert a YouTube link for embedded playback."""
     from urllib.parse import parse_qs, urlparse
 
     parsed = urlparse(url)
@@ -1353,7 +1353,7 @@ draw();
 
 
 def render_host_monitor_connected(game: dict, backend_url: str = "") -> str:
-    """Render the host dashboard with Azure SQL synchronization."""
+    """Generate the host dashboard connected to Azure SQL."""
     manifest = [
         {"id": item["slug"], "title": item["menu_title"],
          "path": f'../../stations/{game["slug"]}/{item["slug"]}/'}
@@ -1607,7 +1607,7 @@ def build_site(
                 encoding="utf-8",
             )
 
-        # Full-game preview is served only after host authentication.
+        # Only the host can access the full game preview after login.
         (game_out / "index.html").write_text(render_game_index(game["title"], game["description"], game["slug"], game["pages"], cover_name), encoding="utf-8")
         for i, item in enumerate(game["pages"]):
             previous = game["pages"][i-1]["slug"] if i else None
@@ -1621,7 +1621,7 @@ def build_site(
     host_root = output_dir / "host"
     host_root.mkdir(parents=True, exist_ok=True)
     (host_root / "index.html").write_text(render_host_hub(games), encoding="utf-8")
-    # Runtime uses the same station IDs and survey definitions as the generated UI.
+    # Use the same station IDs and survey settings in the backend and website.
     manifest = {game["slug"]: {item["slug"]: {"title": item["title"], "survey": item["survey"]}
                  for item in game["pages"]} for game in games}
     (output_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")

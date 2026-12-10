@@ -2,7 +2,7 @@
 // Each rule watches a metric over a period of time. One resource definition
 // is reused for all three rules to avoid repeating the same configuration.
 
-// Use built-in Azure metrics, so alerts work without custom telemetry.
+// Use built-in Azure metrics
 param prefix string
 param planId string
 param webId string

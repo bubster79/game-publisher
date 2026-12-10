@@ -1,10 +1,10 @@
 // ONE-TIME SETUP
 // Creates two Azure identities that GitHub Actions can use without passwords.
-// OpenID Connect (OIDC) lets Azure trust a short-lived token from GitHub.
+// OIDC allows GitHub to authenticate with Azure using temporary tokens.
 // Role-based access control (RBAC) limits what each identity can do.
 
-// Run once from your signed-in Azure CLI, before running GitHub Actions.
-// Use a dedicated, authorized project resource group, never a shared group.
+// Run once using Azure CLI before running GitHub Actions.
+// Use a separate resource group for this project.
 targetScope = 'resourceGroup'
 param location string = resourceGroup().location
 @minLength(3)
@@ -12,12 +12,12 @@ param location string = resourceGroup().location
 param prefix string = 'gamepub'
 var suffix = uniqueString(resourceGroup().id)
 
-// Infrastructure identity can provision resources and assign scoped roles.
+// Identity for creating resources and assigning roles.
 resource infrastructureIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${prefix}-infra-${suffix}'
   location: location
 }
-// Trust only the named GitHub environment for infrastructure deployments.
+// Allow deployments from the specified GitHub environment.
 resource infrastructureTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
   parent: infrastructureIdentity
   name: 'github-infrastructure'
@@ -46,13 +46,12 @@ resource rbacAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-// Routine publishing uses a different identity. Main.bicep grants access
-// only to the application's web app and private asset container.
+// Use a separate identity for publishing to the web app and asset container.
 resource publisherIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${prefix}-github-${suffix}'
   location: location
 }
-// Routine publishing trusts only the main branch of the migration repo.
+// Allow publishing only from the main branch.
 resource publisherTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
   parent: publisherIdentity
   name: 'github-main'
@@ -63,7 +62,7 @@ resource publisherTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federa
   }
 }
 
-// Copy these non-secret values to the publisher's Actions variables once.
+// Copy these values to GitHub Actions repository variables.
 output githubVariables object = {
   AZURE_INFRA_CLIENT_ID: infrastructureIdentity.properties.clientId
   AZURE_CLIENT_ID: publisherIdentity.properties.clientId

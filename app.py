@@ -1,4 +1,4 @@
-"""Azure App Service runtime: existing generated pages + same-origin API."""
+"""Flask application serving game pages and API requests"""
 import os
 import json
 import hmac
@@ -23,8 +23,8 @@ class SafeFlask(Flask):
 
 app = SafeFlask(__name__, static_folder=None)
 app.logger.setLevel(logging.INFO)
-# Explicit metrics only, not automatic HTTP tracing (station links contain tokens).
-# Initialize once in each Gunicorn worker; do not use --preload.
+# Collect metrics without logging private station links.
+# Set up monitoring in each Gunicorn worker. Do not use --preload.
 request_count = request_time = None
 if os.getenv('APPLICATIONINSIGHTS_CONNECTION_STRING'):
     try:
@@ -46,7 +46,7 @@ def start_timer():
 
 @app.after_request
 def collect_metrics(response):
-    # Only fixed route templates and status classes, never URLs or survey data.
+    # Record route patterns and response status groups without private data.
     route = request.url_rule.rule if request.url_rule else 'unmatched'
     status = str(response.status_code // 100) + 'xx'
     if request_count is not None and request_time is not None:
@@ -65,7 +65,7 @@ SITE = Path(__file__).resolve().parent / 'site'
 MANIFEST = json.loads((SITE / 'manifest.json').read_text(encoding='utf-8'))
 RELEASE = (SITE / 'release.txt').read_text().strip()
 # A signed cookie lets a player request the assets of an assigned station.
-# The signature detects changes to the cookie; it does not encrypt the contents.
+# Signing prevents undetected cookie changes but does not encrypt the data.
 # Sign station cookies so that a player cannot change their access details.
 SIGNER = URLSafeTimedSerializer(os.environ['APP_SECRET'], salt='station-cookie-v1')
 HOST_PASSWORD = os.environ['HOST_PASSWORD']
@@ -82,7 +82,7 @@ def safety_headers(response):
     return response
 
 # The host password is configured during deployment, not stored in this file.
-# HTTPS protects the Basic authentication header in transit.
+# HTTPS protects login credentials during transmission.
 # Only the organizer may open the dashboard or manage teams.
 def require_host():
     auth = request.authorization
@@ -155,8 +155,8 @@ def api():
         app.logger.error('Runtime operation failed')
         return (jsonify(ok=False, error='Service temporarily unavailable.'), 503)
 
-# Readiness: verify Flask and its SQL identity/network connection.
-# Do not disclose database errors or perform writes during a health check.
+# Check that Flask can connect to the database.
+# Do not expose database errors or modify data.
 @app.get('/health')
 def health():
     try:

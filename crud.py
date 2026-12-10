@@ -1,4 +1,4 @@
-"""SQL operations using the original dashboard action names and JSON contract."""
+"""Database operations for the game and host dashboard."""
 import hashlib
 import hmac
 import re
@@ -6,7 +6,7 @@ from db import transaction
 
 # CRUD means Create, Read, Update and Delete. This application archives
 # teams rather than deleting them so their survey history is preserved.
-# SQL statements use ? placeholders so user input stays separate from SQL code.
+# Use SQL parameters to prevent SQL injection.
 # Return a simple error message and HTTP status to the browser.
 class GameError(Exception):
 
@@ -14,7 +14,7 @@ class GameError(Exception):
         super().__init__(message)
         self.status = status
 
-# Reject missing, empty or excessively long input.
+# Check that input is valid and within the length limit.
 def required_text(data, name, limit=80):
     value = data.get(name)
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
@@ -28,20 +28,18 @@ def valid_id(data, name, limit=80):
         raise GameError(f'Invalid {name}.')
     return value
 
-# The database needs to verify tokens, but does not need the original values.
-# Store a hash of each access token rather than the original token.
+# Store token hashes instead of the original tokens for security.
 def hash_token(data, name):
     value = required_text(data, name, 200)
     if len(value) < 24:
         raise GameError('Invalid access token.', 403)
     return hashlib.sha256(value.encode()).digest()
 
-# Use a timing-resistant comparison when checking secret token hashes.
-# Compare the supplied token hash with the stored hash.
+# Compare token hashes securely to prevent timing attacks.
 def tokens_match(stored, supplied):
     return hmac.compare_digest(bytes(stored), supplied)
 
-# Lock the session row during changes to prevent conflicting team updates.
+#Lock the session row to prevent conflicting updates.
 def get_session(cursor, session_id, game, lock=True):
     hint = ' WITH (UPDLOCK,HOLDLOCK)' if lock else ''
     return cursor.execute(
@@ -180,7 +178,7 @@ def next_station(cursor, session_id, team_id):
         team_id,
     ).fetchone()
 
-# Validate feedback against the survey defined in the game manifest.
+# Check feedback against the game's survey settings.
 def response_values(data, definition):
     survey = definition.get('survey') or {}
     question = survey.get('question', '')
@@ -209,7 +207,7 @@ def response_values(data, definition):
         raise GameError('Unexpected written response.')
     return (question or prompt, answer, label, suggestion)
 
-# Handle one dashboard or player action in a SQL transaction.
+# Process each game action in a database transaction.
 def execute(data, manifest):
     action = required_text(data, 'action')
     game = valid_id(data, 'gameSlug', 200)
@@ -280,7 +278,7 @@ def execute(data, manifest):
             team_id,
             station,
         ).fetchone()
-        # A repeated Done request must not save duplicate feedback.
+        # Prevent duplicate feedback when Done is pressed again.
         if previous and previous.status == 'completed':
             return {}
         if not current or current.station_id != station or current.status != 'assigned':

@@ -1,8 +1,7 @@
 // MAIN DEPLOYMENT
-// GitHub Actions calls this file. Each module creates a related group of
-// resources. Outputs from one module provide inputs to the next.
+// GitHub Actions runs this file to deploy Azure resources. Modules can use outputs from other modules.
 
-// Called by the infrastructure workflow after one-time identity bootstrap.
+// Run after the one-time identity setup.
 targetScope = 'resourceGroup'
 
 param location string = resourceGroup().location
@@ -10,7 +9,7 @@ param location string = resourceGroup().location
 @maxLength(16)
 param prefix string = 'gamepub'
 
-// Basic is suitable for the current workload; Standard enables autoscaling.
+// Basic is the default plan. Standard supports autoscaling
 @allowed(['basic', 'standard'])
 param deploymentProfile string = 'basic'
 @description('Optional email for metric alerts and budget notifications.')
@@ -19,7 +18,7 @@ param alertEmail string = ''
 param monthlyBudget int = 0
 param budgetStartDate string = utcNow('yyyy-MM-01T00:00:00Z')
 
-// Secrets are supplied by the infrastructure workflow from GitHub environment secrets.
+// Secrets are provided through GitHub Actions environment secrets.
 @secure()
 @minLength(16)
 param hostPassword string
@@ -27,10 +26,10 @@ param hostPassword string
 @minLength(32)
 param appSecret string
 
-// A new timestamp makes the setup script run on each deployment.
+// Use a new timestamp to run the setup script on each deployment.
 param deploymentRun string = utcNow()
 
-// Create the shared workspace and Application Insights before the web app.
+// Create Log Analytics and Application Insights before the web app.
 module monitoring 'modules/monitoring.bicep' = {
   name: 'game-publisher-monitoring'
   params: {
@@ -54,7 +53,7 @@ module infra 'modules/infrastructure.bicep' = {
   }
 }
 
-// Standard only: provision Azure Monitor autoscale rules.
+// Enable autoscaling for the Standard plan only.
 module autoscale 'modules/autoscale.bicep' = if (deploymentProfile == 'standard') {
   name: 'game-publisher-autoscale'
   params: {
@@ -63,7 +62,7 @@ module autoscale 'modules/autoscale.bicep' = if (deploymentProfile == 'standard'
   }
 }
 
-// Metric alerts run in both profiles; optional email notification.
+// Enable metric alerts for both profiles, with optional email notifications.
 module alerts 'modules/alerts.bicep' = {
   name: 'game-publisher-alerts'
   params: {
@@ -75,7 +74,7 @@ module alerts 'modules/alerts.bicep' = {
   }
 }
 
-// Optional budget notification. Budgets warn about spending, not stop it.
+// Optional budget alerts that warn about spending but do not stop charges.
 module budget 'modules/budget.bicep' = if (monthlyBudget > 0 && !empty(alertEmail)) {
   name: 'game-publisher-budget'
   params: {
@@ -86,7 +85,7 @@ module budget 'modules/budget.bicep' = if (monthlyBudget > 0 && !empty(alertEmai
   }
 }
 
-// Once Azure is ready, initialize SQL. The CI/CD pipeline handles publishing.
+// Initialize the database after creating the Azure resources. GitHub Actions handles publishing.
 module setup 'modules/setup.bicep' = {
   name: 'game-publisher-setup'
   params: {
@@ -101,7 +100,7 @@ module setup 'modules/setup.bicep' = {
   }
 }
 
-// These outputs are safe to display after successful deployment.
+// Display non-secret deployment results.
 output dashboardUrl string = infra.outputs.dashboardUrl
 output databaseInitialized bool = setup.outputs.databaseInitialized
 output githubClientId string = infra.outputs.githubClientId
