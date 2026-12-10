@@ -1,8 +1,8 @@
 name: Provision Azure and publish
 
-# PURPOSE: create the Azure resources first, then call publish.yml.
-# The infrastructure environment holds the host secrets and restricts access.
-# Deliberately manual: resource provisioning can incur costs.
+# Deploy Azure resources, then run the publishing workflow.
+# Store secrets and restrict access using the GitHub environment.
+# Run manually because Azure resources can incur costs.
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +13,7 @@ on:
         default: basic
         required: true
 
-# OIDC needs id-token: write to request a short-lived Azure login token.
+# Allow GitHub to request a temporary Azure login token using OIDC.
 permissions:
   contents: read
   id-token: write
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      # Use the infrastructure identity, not the routine publishing identity.
+      # Use the infrastructure managed identity.
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_INFRA_CLIENT_ID }}
@@ -62,13 +62,13 @@ jobs:
           EXPECTED_PUBLISHER: ${{ vars.AZURE_CLIENT_ID }}
         run: |
           set -euo pipefail
-          # Write secrets to a private temporary parameter file, not CLI arguments.
+          # Store deployment parameters and secrets in a private temporary file.
           umask 077
           params=$(mktemp "$RUNNER_TEMP/bicep-params.XXXXXX.json")
           trap 'rm -f "$params"' EXIT
           python3 - "$params" <<'PY'
           import json, os, sys
-          # Read secrets and settings from the runner environment.
+          # Read secrets and deployment settings from environment variables.
           password = os.environ['HOST_PASSWORD']
           secret = os.environ['APP_SECRET']
           if len(password) < 16 or len(secret) < 32:
@@ -98,11 +98,10 @@ jobs:
                   'parameters': {k: {'value': v} for k, v in values.items()},
               }, f)
           PY
-          # Avoid logging deployment inputs and do not run CLI with --debug.
+          # Avoid exposing deployment secrets in logs.
           az deployment group validate --resource-group "$RESOURCE_GROUP" \
             --template-file "$RUNNER_TEMP/main.json" --parameters "@$params" --output none
-          # Incremental Bicep deployment does not delete a previous conditional
-          # autoscale resource. Remove this project's rule before returning to B1.
+          # Remove existing autoscale rules when switching back to Basic, as Bicep does not remove them automatically.
           if [[ "$PROFILE" == basic ]]; then
             scale_name="${PREFIX}-plan-${EXPECTED_WEBAPP##*-}-autoscale"
             found=$(az monitor autoscale list --resource-group "$RESOURCE_GROUP" --query "[?name=='$scale_name'].name | [0]" -o tsv)
@@ -113,7 +112,7 @@ jobs:
           az deployment group create --name game-publisher \
             --resource-group "$RESOURCE_GROUP" --template-file "$RUNNER_TEMP/main.json" \
             --parameters "@$params" --query properties.outputs -o json > "$RUNNER_TEMP/outputs.json"
-          # Ensure publishing uses the exact resources that were provisioned.
+          # Verify that publishing uses the correct Azure resources.
           python3 - "$RUNNER_TEMP/outputs.json" <<'PY'
           import json, os, sys
           with open(sys.argv[1]) as f:
@@ -134,8 +133,8 @@ jobs:
               f.write('Application Insights: ' + outputs['applicationInsightsName']['value'] + '\n')
               f.write('Dashboard after publishing: ' + outputs['dashboardUrl']['value'] + '\n')
           PY
-  # needs: infrastructure means publishing runs only after infrastructure succeeds.
-  # Reuse the existing publishing workflow; no API dispatch or deployment PAT.
+  # Publish only after infrastructure deployment succeeds.
+  # Run the existing publishing workflow.
   publish:
     needs: infrastructure
     uses: ./.github/workflows/publish.yml

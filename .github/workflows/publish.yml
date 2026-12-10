@@ -1,8 +1,7 @@
 name: Publish games to Azure
 
-# PURPOSE: build pages from the private content repo, upload media to Blob
-# Storage, and deploy the Flask app plus HTML to App Service.
-# Called by infrastructure.yml, or run manually for routine game updates.
+# Build game pages, upload media to Blob Storage and deploy the Flask application and HTML pages.
+# Run after infrastructure deployment or manually to update games.
 on:
   workflow_dispatch:
     inputs:
@@ -25,12 +24,12 @@ on:
       GAME_CONTENT_TOKEN:
         required: true
 
-# Read repository files and request a temporary Azure identity token.
+# Allow repository access and temporary Azure authentication.
 permissions:
   contents: read
   id-token: write
 concurrency:
-  # The caller already holds the shared deployment lock; do not deadlock.
+  # Use a separate deployment lock during initial publishing to avoid blocking the workflow.
   group: ${{ inputs.initial_deployment && format('azure-initial-publish-{0}', github.run_id) || 'azure-game-deploy' }}
   cancel-in-progress: false
 jobs:
@@ -38,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      # These checks prevent accidental deployment from the original client repo.
+      # Ensure deployment runs only from my project repository.
       - name: Enforce isolated repository
         env:
           CONTENT_REPO: ${{ vars.GAME_CONTENT_REPO }}
@@ -74,7 +73,7 @@ jobs:
           fi
           pip install -r requirements-build.txt
           list=game-content/published-games.txt
-          # An empty publication list removes game pages, not database records.
+          # Unpublish game pages without deleting database records.
           if [[ "$ACTION" == unpublish ]]; then
             list=/tmp/unpublished-games.txt
             : > "$list"
@@ -84,13 +83,13 @@ jobs:
             --published-games-file "$list" \
             --output-dir site \
             --api-url /api/game
-      # Sign in to Azure through OIDC; no permanent Azure secret is needed.
+      # Sign in to Azure using OIDC without a permanent secret.
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      # Separate images and media from HTML; store each release privately.
+      # Separate media files from HTML and store them in private Blob Storage.
       - name: Upload private static assets and prepare release
         env:
           STORAGE: ${{ vars.AZURE_STORAGE_ACCOUNT }}
@@ -106,7 +105,7 @@ jobs:
                   dest.parent.mkdir(parents=True,exist_ok=True)
                   shutil.move(p,dest)
           PY
-          # A newly created role assignment may take time to propagate.
+          # Retry because Azure permissions may take time to become active.
           for attempt in {1..12}; do
             if az storage blob upload-batch \
               --account-name "$STORAGE" \
@@ -136,7 +135,7 @@ jobs:
             --name "$WEBAPP" \
             --src-path /tmp/webapp.zip \
             --type zip --clean true --restart true --track-status false --output none
-      # The health endpoint checks Flask and its SQL connection before success.
+      # Check that Flask is running and can connect to SQL.
       - name: Check deployed website
         env:
           RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
