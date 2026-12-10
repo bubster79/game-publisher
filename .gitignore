@@ -14,3 +14,7 @@ main.json
 *.bicepparam
 
 bootstrap.json
+
+Screenshots.pdf
+DeployedAzure.svg
+.DS_Store
